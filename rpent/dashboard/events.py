@@ -61,12 +61,21 @@ class RunStartedEvent:
     """Mark startup complete and the agent run active."""
 
 
+@dataclass(frozen=True, slots=True)
+class LivePreviewEvent:
+    """Advertise an optional robot-owned live preview HTTP/WebRTC endpoint."""
+
+    url: str | None
+    label: str = "3D Live"
+
+
 DashboardEvent: TypeAlias = (
     TranscriptEvent
     | UsageEvent
     | RuntimeStatusEvent
     | StepRecordEvent
     | RunStartedEvent
+    | LivePreviewEvent
 )
 
 

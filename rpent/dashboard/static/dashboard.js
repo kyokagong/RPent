@@ -265,7 +265,33 @@ function renderFrameTabs() {
     button.addEventListener("click", () => setFrameKind(name));
     return button;
   });
+  if (mediaState.livePreview.available) {
+    const liveBtn = document.createElement("button");
+    liveBtn.dataset.kind = "livePreview";
+    liveBtn.textContent = mediaState.livePreview.label || "3D Live";
+    liveBtn.classList.toggle("active", mediaState.kind === "livePreview");
+    liveBtn.addEventListener("click", () => setFrameKind("livePreview"));
+    buttons.push(liveBtn);
+  }
   container.replaceChildren(...buttons);
+}
+
+function updateLivePreviewAvailability(info) {
+  const available = !!(info && info.available);
+  const label = (info && info.label) || "3D Live";
+  const changed =
+    available !== mediaState.livePreview.available
+    || label !== mediaState.livePreview.label;
+  mediaState.livePreview = { available, label };
+  if (!available && mediaState.kind === "livePreview") {
+    stopLivePreview();
+    mediaState.kind = mediaState.lastRealtimeKind || defaultFrameKind();
+    mediaState.frameIndex = -1;
+    refreshFrame(undefined, { source: "auto" });
+  }
+  if (changed) {
+    renderFrameTabs();
+  }
 }
 
 function configureDashboardSpec(spec) {
@@ -281,6 +307,7 @@ function updateFrameAvailability(available) {
     mediaState.lastRealtimeKind = defaultFrameKind();
   }
   if (mediaState.kind !== "video" && mediaState.kind !== "actionVideo"
+      && mediaState.kind !== "livePreview"
       && !isRealtimeKind(mediaState.kind)) {
     mediaState.kind = mediaState.lastRealtimeKind;
     mediaState.frameIndex = -1;
@@ -357,6 +384,11 @@ const mediaState = {
   kind: null,
   frameIndex: -1,
   frameAvailable: {},
+  livePreview: { available: false, label: "3D Live" },
+  livePc: null,
+  liveUsingMjpeg: false,
+  liveFallbackTimer: null,
+  liveTelemetryTimer: null,
   actionVideo: null,
   episodeVideoAvailable: false,
   lastRealtimeKind: null,
@@ -761,11 +793,212 @@ function resetMediaBuffers() {
   mediaState.activeVideo = null;
 }
 
+function stopLivePreview() {
+  if (mediaState.liveFallbackTimer) {
+    clearTimeout(mediaState.liveFallbackTimer);
+    mediaState.liveFallbackTimer = null;
+  }
+  if (mediaState.liveTelemetryTimer) {
+    clearInterval(mediaState.liveTelemetryTimer);
+    mediaState.liveTelemetryTimer = null;
+  }
+  if (mediaState.livePc) {
+    try { mediaState.livePc.close(); } catch {}
+    mediaState.livePc = null;
+  }
+  const wrap = $("#livePreviewWrap");
+  const vid = $("#live-webrtc");
+  const mjpeg = $("#live-mjpeg");
+  if (vid) vid.srcObject = null;
+  if (mjpeg) {
+    mjpeg.removeAttribute("src");
+    mjpeg.hidden = true;
+  }
+  if (wrap) wrap.hidden = true;
+  mediaState.liveUsingMjpeg = false;
+}
+
+function switchLivePreviewToMjpeg(reason) {
+  if (mediaState.kind !== "livePreview") return;
+  if (mediaState.liveFallbackTimer) {
+    clearTimeout(mediaState.liveFallbackTimer);
+    mediaState.liveFallbackTimer = null;
+  }
+  if (mediaState.livePc) {
+    try { mediaState.livePc.close(); } catch {}
+    mediaState.livePc = null;
+  }
+  mediaState.liveUsingMjpeg = true;
+  const vid = $("#live-webrtc");
+  const mjpeg = $("#live-mjpeg");
+  const toggleBtn = $("#liveModeToggle");
+  if (vid) {
+    vid.srcObject = null;
+    vid.hidden = true;
+  }
+  if (mjpeg) {
+    mjpeg.hidden = false;
+    mjpeg.src = `/api/session/live-preview/stream.mjpg?t=${Date.now()}`;
+  }
+  if (toggleBtn) toggleBtn.textContent = "WebRTC";
+  $("#frameCap").textContent = reason
+    ? `${mediaState.livePreview.label} · MJPEG (${reason})`
+    : `${mediaState.livePreview.label} · MJPEG`;
+}
+
+async function pollLivePreviewTelemetry() {
+  if (mediaState.kind !== "livePreview") return;
+  try {
+    const resp = await fetch("/api/session/live-preview/telemetry");
+    if (!resp.ok) return;
+    const t = await resp.json();
+    const mode = mediaState.liveUsingMjpeg ? "MJPEG" : "WebRTC";
+    const status = t.fallen ? "fallen" : "ok";
+    $("#frameCap").textContent =
+      `${mediaState.livePreview.label} · ${mode} · t=${(t.sim_time_s ?? 0).toFixed(2)}s · `
+      + `z=${(t.pelvis_z_m ?? 0).toFixed(3)}m · tilt=${(t.torso_tilt_deg ?? 0).toFixed(1)}° (${status})`;
+  } catch {}
+}
+
+async function startLivePreview() {
+  stopLivePreview();
+  const wrap = $("#livePreviewWrap");
+  const vid = $("#live-webrtc");
+  const mjpeg = $("#live-mjpeg");
+  const toggleBtn = $("#liveModeToggle");
+  if (!wrap || !vid || !mjpeg) return;
+
+  for (const el of document.querySelectorAll(".frame-media.visible")) {
+    el.classList.remove("visible");
+  }
+  wrap.hidden = false;
+  vid.hidden = false;
+  mjpeg.hidden = true;
+  if (toggleBtn) toggleBtn.textContent = "MJPEG";
+  $("#frameCap").textContent = `${mediaState.livePreview.label} · WebRTC…`;
+
+  mediaState.liveTelemetryTimer = setInterval(pollLivePreviewTelemetry, 500);
+  pollLivePreviewTelemetry();
+
+  if (typeof RTCPeerConnection === "undefined") {
+    switchLivePreviewToMjpeg("no WebRTC");
+    return;
+  }
+
+  try {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    mediaState.livePc = pc;
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.ontrack = (ev) => {
+      if (mediaState.livePc !== pc) return;
+      if (vid.srcObject !== ev.streams[0]) {
+        vid.srcObject = ev.streams[0];
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      if (mediaState.livePc !== pc) return;
+      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+        switchLivePreviewToMjpeg("fallback");
+      }
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const resp = await fetch("/api/session/live-preview/offer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sdp: pc.localDescription.sdp,
+        type: pc.localDescription.type,
+      }),
+    });
+    if (!resp.ok || mediaState.livePc !== pc) {
+      if (mediaState.livePc === pc) switchLivePreviewToMjpeg("fallback");
+      return;
+    }
+    const answer = await resp.json();
+    if (mediaState.livePc !== pc) return;
+    await pc.setRemoteDescription(answer);
+    mediaState.liveFallbackTimer = setTimeout(() => {
+      if (
+        mediaState.kind === "livePreview"
+        && !mediaState.liveUsingMjpeg
+        && mediaState.livePc === pc
+        && pc.connectionState !== "connected"
+      ) {
+        switchLivePreviewToMjpeg("ICE timeout");
+      }
+    }, 2500);
+  } catch {
+    switchLivePreviewToMjpeg("fallback");
+  }
+}
+
+function initLivePreviewControls() {
+  const wrap = $("#livePreviewWrap");
+  const toolbar = $("#livePreviewToolbar");
+  const toggleBtn = $("#liveModeToggle");
+  if (!wrap || !toolbar) return;
+
+  for (const btn of toolbar.querySelectorAll("button[data-preset]")) {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fetch("/api/session/live-preview/camera", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preset: btn.dataset.preset }),
+      }).catch(() => {});
+    });
+  }
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (mediaState.liveUsingMjpeg) startLivePreview();
+      else switchLivePreviewToMjpeg("manual");
+    });
+  }
+
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("#livePreviewToolbar")) return;
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    wrap.setPointerCapture(e.pointerId);
+  });
+  wrap.addEventListener("pointerup", () => { dragging = false; });
+  wrap.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    fetch("/api/session/live-preview/camera", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ d_azimuth: -dx * 0.4, d_elevation: -dy * 0.3 }),
+    }).catch(() => {});
+  });
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    fetch("/api/session/live-preview/camera", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ d_distance: e.deltaY * 0.002 }),
+    }).catch(() => {});
+  }, { passive: false });
+}
+
+initLivePreviewControls();
+
 function resetMediaForRun() {
   cancelActionReturn();
+  stopLivePreview();
   mediaState.kind = null;
   mediaState.frameIndex = -1;
   mediaState.frameAvailable = {};
+  mediaState.livePreview = { available: false, label: "3D Live" };
   mediaState.actionVideo = null;
   mediaState.episodeVideoAvailable = false;
   mediaState.lastRealtimeKind = null;
@@ -1075,6 +1308,9 @@ async function refreshTranscript() {
 
 function setFrameKind(kind) {
   cancelActionReturn();
+  if (kind !== "livePreview") {
+    stopLivePreview();
+  }
   if (isRealtimeKind(kind)) {
     mediaState.lastRealtimeKind = kind;
   }
@@ -1082,6 +1318,10 @@ function setFrameKind(kind) {
   if (kind !== "actionVideo") mediaState.actionVideo = null;
   selectFrameTab(kind);
   mediaState.frameIndex = -1;
+  if (kind === "livePreview") {
+    startLivePreview();
+    return;
+  }
   refreshFrame(undefined, { source: "user" });
 }
 
@@ -1105,6 +1345,7 @@ function finishActionPlayback(actionVideo) {
 function playActionVideo(step) {
   if (!step || !step.has_action_video) return;
   cancelActionReturn();
+  stopLivePreview();
   mediaState.actionVideo = step;
   mediaState.kind = "actionVideo";
   selectFrameTab();
@@ -1115,6 +1356,7 @@ function playActionVideo(step) {
 function playEpisodeVideo() {
   if (!mediaState.episodeVideoAvailable) return;
   cancelActionReturn();
+  stopLivePreview();
   mediaState.actionVideo = null;
   mediaState.kind = "video";
   selectFrameTab();
@@ -1123,7 +1365,7 @@ function playEpisodeVideo() {
 }
 
 function refreshFrame(idx, opts = {}) {
-  if (mediaState.kind === null) return;
+  if (mediaState.kind === null || mediaState.kind === "livePreview") return;
   const source = opts.source || "auto";
 
   if (mediaState.kind === "actionVideo") {
@@ -1198,6 +1440,7 @@ function applySessionSnapshot(snapshot) {
   syncPrimitiveAvailability(snapshot);
   interactionController.applySnapshot(snapshot);
   updateFrameAvailability(snapshot.frame_available);
+  updateLivePreviewAvailability(snapshot.live_preview);
   if (snapshot.usage) $("#usageMeta").textContent = copy.usage(snapshot.usage);
   refreshTranscriptIfChanged(snapshot);
   return generationState;

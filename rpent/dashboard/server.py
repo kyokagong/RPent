@@ -320,6 +320,99 @@ class DashboardServer:
                 headers={"Cache-Control": "no-store, max-age=0"},
             )
 
+        @app.post("/api/session/live-preview/offer")
+        async def api_live_preview_offer(payload: dict[str, Any]) -> Response:
+            base = self._state.live_preview_url
+            if not base:
+                return JSONResponse(
+                    {"error": "live preview is not available"}, status_code=404
+                )
+            import httpx
+
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(f"{base.rstrip('/')}/offer", json=payload)
+            except httpx.HTTPError as exc:
+                return JSONResponse(
+                    {"error": f"live preview unreachable: {exc}"}, status_code=502
+                )
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+            )
+
+        @app.post("/api/session/live-preview/camera")
+        async def api_live_preview_camera(payload: dict[str, Any]) -> Response:
+            base = self._state.live_preview_url
+            if not base:
+                return JSONResponse(
+                    {"error": "live preview is not available"}, status_code=404
+                )
+            import httpx
+
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.post(f"{base.rstrip('/')}/camera", json=payload)
+            except httpx.HTTPError as exc:
+                return JSONResponse(
+                    {"error": f"live preview unreachable: {exc}"}, status_code=502
+                )
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+            )
+
+        @app.get("/api/session/live-preview/telemetry")
+        async def api_live_preview_telemetry() -> Response:
+            base = self._state.live_preview_url
+            if not base:
+                return JSONResponse(
+                    {"error": "live preview is not available"}, status_code=404
+                )
+            import httpx
+
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.get(f"{base.rstrip('/')}/telemetry")
+            except httpx.HTTPError as exc:
+                return JSONResponse(
+                    {"error": f"live preview unreachable: {exc}"}, status_code=502
+                )
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+            )
+
+        @app.get("/api/session/live-preview/stream.mjpg")
+        async def api_live_preview_mjpeg() -> Response:
+            base = self._state.live_preview_url
+            if not base:
+                return Response(status_code=404)
+            import httpx
+
+            async def _proxy():
+                try:
+                    async with httpx.AsyncClient(timeout=None) as client:
+                        async with client.stream(
+                            "GET", f"{base.rstrip('/')}/stream.mjpg"
+                        ) as upstream:
+                            async for chunk in upstream.aiter_raw(chunk_size=16384):
+                                yield chunk
+                except (httpx.HTTPError, asyncio.CancelledError):
+                    return
+
+            return StreamingResponse(
+                _proxy(),
+                media_type="multipart/x-mixed-replace; boundary=frame",
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "X-Accel-Buffering": "no",
+                },
+            )
+
         @app.get("/api/session/stream")
         def api_stream() -> StreamingResponse:
             async def gen():

@@ -196,6 +196,13 @@ robolab = [
     # OpenPI uses NumPy 1.x. PyArrow 26 requires NumPy 2 at import time.
     "pyarrow<26",
 ]
+wammimic = [
+    "mujoco>=3.2",
+    "onnxruntime>=1.18",
+    "pillow>=10",
+    "imageio-ffmpeg",
+    "aiortc>=1.9",
+]
 
 [tool.uv]
 prerelease = "allow"
@@ -308,6 +315,14 @@ exclude = ["tests*", "docs*", "examples*", "docker*"]
 "robots.robodojo" = ["guides/*.md"]
 "rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
 "robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
+"robots.wammimic" = [
+    "assets/nvidia_egl_icd.json",
+    "assets/motions/*.json",
+    "assets/q1/robot/*.xml",
+    "assets/q1/sources/q1_v3/meshes/*.STL",
+    "assets/bumi/robot/*.xml",
+    "assets/bumi/robot/meshes/*.STL",
+]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

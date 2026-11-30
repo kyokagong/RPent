@@ -30,6 +30,7 @@ from jsonschema.validators import validator_for
 
 from rpent.dashboard.events import (
     DashboardEvent,
+    LivePreviewEvent,
     RunStartedEvent,
     RuntimeStatusEvent,
     StepRecordEvent,
@@ -211,6 +212,8 @@ class DashboardState:
         self._timeline: list[dict[str, Any]] = []
         self._frames: dict[str, bytes] = {}
         self._frame_idx = -1
+        self._live_preview_url: str | None = None
+        self._live_preview_label: str = "3D Live"
         self.env_state: EnvState | None = None
         self._state_step_offset = 0
         self._action_video_paths: dict[int, Path] = {}
@@ -685,6 +688,7 @@ class DashboardState:
             self._error = None if error is None else str(error)
             self._seal_interaction_locked()
             self._reset_unique_components_locked()
+            self._live_preview_url = None
             self._session_state = (
                 "task_starting" if self._pending_task is not None else "ready"
             )
@@ -708,6 +712,7 @@ class DashboardState:
         self._terminated = False
         self._truncated = False
         self._error = None
+        self._live_preview_url = None
         self._usage = {"in": 0, "out": 0, "tool_calls": 0}
         self._planner_usage_base = {"in": 0, "out": 0, "tool_calls": 0}
         self._reset_unique_components_locked()
@@ -1004,6 +1009,13 @@ class DashboardState:
         if isinstance(event, RunStartedEvent):
             self._start()
             return
+        if isinstance(event, LivePreviewEvent):
+            with self._condition:
+                self._live_preview_url = event.url
+                if event.label:
+                    self._live_preview_label = event.label
+                self._projection_changed_locked()
+            return
         raise TypeError(f"unsupported dashboard event: {type(event).__name__}")
 
     def _apply_runtime_status(self, event: RuntimeStatusEvent) -> None:
@@ -1203,6 +1215,11 @@ class DashboardState:
         with self._lock:
             return self._task_state in TERMINAL_RUN_STATES and self.video_path.exists()
 
+    @property
+    def live_preview_url(self) -> str | None:
+        with self._lock:
+            return self._live_preview_url
+
     def _frame_snapshot(self) -> tuple[int, dict[str, bool]]:
         return self._frame_idx, dict.fromkeys(self._frames, True)
 
@@ -1220,6 +1237,10 @@ class DashboardState:
             ),
             "frame_idx": frame_idx,
             "frame_available": frame_available,
+            "live_preview": {
+                "available": self._live_preview_url is not None,
+                "label": self._live_preview_label,
+            },
             "n_events": len(self._events),
             "n_steps": len(self._timeline),
             "primitives_available": self._primitives_available_locked(),

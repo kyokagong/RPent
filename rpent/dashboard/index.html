@@ -88,6 +88,17 @@
         <img class="frame-media" id="frame-b" alt="" />
         <video class="frame-media" id="video-a" controls playsinline></video>
         <video class="frame-media" id="video-b" controls playsinline></video>
+        <div class="live-preview-wrap" id="livePreviewWrap" hidden>
+          <video class="live-preview-media" id="live-webrtc" autoplay playsinline muted></video>
+          <img class="live-preview-media" id="live-mjpeg" alt="" hidden />
+          <div class="live-preview-toolbar" id="livePreviewToolbar">
+            <button type="button" data-preset="front_34">3/4</button>
+            <button type="button" data-preset="front">Front</button>
+            <button type="button" data-preset="side">Side</button>
+            <button type="button" data-preset="top">Top</button>
+            <button type="button" id="liveModeToggle">MJPEG</button>
+          </div>
+        </div>
         <div class="frame-cap" id="frameCap" data-i18n="waitingFrame">waiting for first frame…</div>
       </div>
       <div class="gutter gutter-h" id="gutterH" title="Drag to resize frame height" data-i18n-title="resizeFrame"></div>
